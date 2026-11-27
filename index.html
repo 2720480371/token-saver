@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Rewrite a bloated prompt and estimate the tokens you save.">
+    <title>Token Saver</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="./styles.css">
+    <script type="importmap">
+      {
+        "imports": {
+          "firebase/app": "https://www.gstatic.com/firebasejs/13.0.0/firebase-app.js",
+          "firebase/app-check": "https://www.gstatic.com/firebasejs/13.0.0/firebase-app-check.js",
+          "firebase/ai": "https://www.gstatic.com/firebasejs/13.0.0/firebase-ai.js"
+        }
+      }
+    </script>
+    <script type="module" src="./firebase-config.js"></script>
+    <script type="module" src="./token-estimator.js"></script>
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container">
+        <h1>Token Saver</h1>
+        <p>Paste a bloated prompt. Nano rewrites it on your device; the cloud scores the saving.</p>
+      </div>
+    </header>
+
+    <main class="container">
+      <p id="config-banner" class="notice" hidden>Firebase is not configured yet — on-device rewrite and cloud scoring are unavailable. The token estimator and the five rules below still work.</p>
+
+      <div class="workspace">
+        <section class="panel editor" aria-labelledby="prompt-heading">
+          <h2 id="prompt-heading"><label for="prompt">Original prompt</label></h2>
+          <textarea id="prompt" rows="9" placeholder="Paste a prompt or load an example." aria-describedby="live-estimate"></textarea>
+          <p id="live-estimate" class="estimate">Token estimate: <strong id="live-count">0</strong></p>
+
+          <fieldset class="examples">
+            <legend>Try an example</legend>
+            <div class="button-row">
+              <button type="button" class="example" data-preset="error">Vague error report</button>
+              <button type="button" class="example" data-preset="tasks">Kitchen-sink task</button>
+              <button type="button" class="example" data-preset="code">No-context code question</button>
+              <button type="button" class="example" data-preset="polite">Over-polite ramble</button>
+            </div>
+          </fieldset>
+
+          <div class="button-row actions">
+            <button type="button" id="rewrite-button" class="primary" disabled title="Firebase is not configured.">Rewrite on-device</button>
+            <button type="button" id="score-button" disabled title="Firebase is not configured.">Score in cloud</button>
+          </div>
+          <p class="hint">Cloud fallback sends the original prompt to Gemini. Scoring sends the rewrite and token estimates.</p>
+        </section>
+
+        <section class="panel results" aria-labelledby="rewrite-heading">
+          <div class="panel-heading">
+            <h2 id="rewrite-heading"><label for="rewrite-output">Rewritten prompt</label></h2>
+            <button type="button" id="copy-button" disabled>Copy</button>
+          </div>
+          <textarea id="rewrite-output" rows="9" placeholder="Your rewrite appears here." readonly></textarea>
+          <p id="source-badge" class="badge" hidden></p>
+
+          <dl class="metrics">
+            <div>
+              <dt>Before estimate</dt>
+              <dd id="before-count">—</dd>
+            </div>
+            <div>
+              <dt>After estimate</dt>
+              <dd id="after-count">—</dd>
+            </div>
+            <div>
+              <dt>Saving estimate</dt>
+              <dd id="saving-count">—</dd>
+            </div>
+          </dl>
+          <p class="hint">Token counts are estimates — exact counts differ per model.</p>
+          <p id="result-message" class="result-message" role="status"></p>
+          <progress id="download-progress" max="100" aria-label="Gemini Nano download progress" hidden></progress>
+        </section>
+      </div>
+
+      <section class="panel cloud" aria-labelledby="score-heading">
+        <h2 id="score-heading">Cloud score</h2>
+        <p id="score-placeholder" class="hint">Score a completed rewrite to get structure suggestions.</p>
+        <div id="score-details" hidden>
+          <dl class="metrics score-metrics">
+            <div>
+              <dt>Score</dt>
+              <dd id="score-value"></dd>
+            </div>
+            <div>
+              <dt>Estimated saving</dt>
+              <dd id="cloud-saving"></dd>
+            </div>
+          </dl>
+          <ul id="suggestions" aria-label="Structure suggestions"></ul>
+        </div>
+        <pre id="raw-score" hidden></pre>
+      </section>
+
+      <section class="panel guide" aria-labelledby="guide-heading">
+        <h2 id="guide-heading">Five rules that save tokens</h2>
+        <ol>
+          <li><strong>Full context first</strong> — include the error text, reproduction steps, and file paths in your first message.</li>
+          <li><strong>One task per session</strong> — clear context when the task is done.</li>
+          <li><strong>Fixed routines in <code>CLAUDE.md</code> or skills</strong> — document your setup so the model can follow it.</li>
+          <li><strong>Cheap models for dirty work</strong> — reserve the main model for hard refactors.</li>
+          <li><strong>Plan before acting</strong> — rework burns the most tokens.</li>
+        </ol>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container status-bar">
+        <span>Gemini Nano: <strong id="nano-status">checking…</strong></span>
+        <span>Firebase: <strong id="firebase-status">checking…</strong></span>
+      </div>
+    </footer>
+  </body>
+</html>
