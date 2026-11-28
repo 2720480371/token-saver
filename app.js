@@ -143,10 +143,10 @@ async function setupFirebase() {
       import("firebase/ai"),
     ]);
     const { initializeApp } = firebase;
-    const { initializeAppCheck, ReCaptchaV3Provider, CustomProvider } = appCheck;
+    const { initializeAppCheck, ReCaptchaEnterpriseProvider, CustomProvider } = appCheck;
     const { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode, InferenceSource } = aiLogic;
     const firebaseApp = initializeApp(firebaseConfig);
-    const siteKey = appCheckConfig.recaptchaSiteKey.trim();
+    const siteKey = appCheckConfig.recaptchaEnterpriseSiteKey.trim();
     const isLocalhost = ["localhost", "127.0.0.1"].includes(location.hostname);
 
     if (isLocalhost && appCheckConfig.debugOnLocalhost) {
@@ -157,9 +157,9 @@ async function setupFirebase() {
       });
       initializeAppCheck(firebaseApp, { provider });
     } else if (siteKey) {
-      initializeAppCheck(firebaseApp, { provider: new ReCaptchaV3Provider(siteKey) });
+      initializeAppCheck(firebaseApp, { provider: new ReCaptchaEnterpriseProvider(siteKey) });
     } else {
-      console.warn("Firebase App Check skipped: add a reCAPTCHA v3 site key to enable it.");
+      console.warn("Firebase App Check skipped: add a reCAPTCHA Enterprise site key to enable it.");
     }
 
     const ai = getAI(firebaseApp, { backend: new GoogleAIBackend() });

@@ -11,4 +11,4 @@ export const firebaseConfig = {
   appId: "1:863803348376:web:5918cba15270f02386c7ed",
   measurementId: "G-GZD9P8XE3Q",
 };
-export const appCheckConfig = { debugOnLocalhost: true, recaptchaSiteKey: "" };
+export const appCheckConfig = { debugOnLocalhost: true, recaptchaEnterpriseSiteKey: "6LegKjcuAAAAAAZFvxchNOXfCiYOI06DzGJPQlBl" };
