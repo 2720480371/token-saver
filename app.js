@@ -3,6 +3,16 @@ import { estimateTokens } from "./token-estimator.js";
 
 const cloudModel = "gemini-3.8-flash";
 const deviceCreateOptions = { expectedInputs: [{ type: "text" }] };
+// Fail fast when Gemini Nano is absent or slow: a missing model must not
+// stall the rewrite. Init gets 15s with no progress — a ready model
+// initializes locally in well under a second, and a download reports
+// progress (which resets the window, capped at 3 min total). The hybrid
+// generation gets 60s: on-device rewrites of ~100 tokens take seconds, so a
+// longer stall means the hybrid path is stuck and the cloud-only model
+// deserves a fresh attempt.
+const DEVICE_INIT_NO_PROGRESS_TIMEOUT_MS = 15000;
+const DEVICE_INIT_TOTAL_TIMEOUT_MS = 180000;
+const HYBRID_GENERATION_TIMEOUT_MS = 60000;
 const presets = {
   error: `Something broke again when I tried to do the thing I normally do, and the only message I saw was “Request failed: something went wrong.” I don't remember which page I was on or what I clicked immediately before it happened. It might have been after I signed in, but I also had a tab open from yesterday, so I'm not sure. Could you tell me exactly what's broken and how to fix it? Please consider whether it's the server, my browser, my account, the network, or some other thing I haven't thought of. I'd like a fix that will definitely work today.`,
   tasks: `I have a few things to get done today and figured I would send them together. First, turn our three-day office policy into a friendly announcement for the design team. Second, my sales sheet has dates imported as text, so give me an Excel formula to convert them and group revenue by month. Third, plan a vegetarian dinner for eight people with only one oven. Fourth, suggest a five-kilometer running route around downtown Portland that avoids steep hills. And fifth, give me three names for a neighborhood book swap. Please handle each item in full and make the whole answer easy to skim.`,
@@ -50,6 +60,7 @@ let models;
 let firebaseError = false;
 let busy = false;
 let rewrittenPrompt = "";
+let rewriteRunId = 0;
 
 function updateControls() {
   const firebaseReason = !hasConfig ? "Firebase is not configured."
@@ -223,6 +234,74 @@ function showRewrite(original, response) {
   ui.badge.hidden = false;
 }
 
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// Prepare the on-device model, but don't wait forever when Nano is absent:
+// time out after 15s with no progress. Download progress resets the window
+// (a real download keeps going), capped at 3 min total, after which the
+// cloud model is the better answer than a spinner.
+function initializeDeviceModelWithTimeout(onProgress) {
+  const startedAt = Date.now();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      reject(new Error("Gemini Nano did not become ready in time."));
+    };
+    const armTimer = () => {
+      clearTimeout(timer);
+      if (Date.now() - startedAt >= DEVICE_INIT_TOTAL_TIMEOUT_MS) {
+        fail();
+        return;
+      }
+      timer = setTimeout(fail, DEVICE_INIT_NO_PROGRESS_TIMEOUT_MS);
+    };
+    armTimer();
+    models.rewrite.initializeDeviceModel((progress) => {
+      if (settled) return;
+      onProgress(progress);
+      armTimer();
+    }).then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+// Stream a rewrite into the output box. runId guards the UI: if a newer
+// attempt supersedes this one (e.g. the hybrid path timed out and we
+// retried in the cloud), the abandoned stream stops writing immediately so
+// it can never corrupt the retry's output.
+async function generateRewrite(model, original, instruction, runId) {
+  const result = await model.generateContentStream(`${instruction}\n\n---\n\n${original}`);
+  // The final response promise can reject independently while the stream is being consumed.
+  result.response.catch(() => {});
+  for await (const chunk of result.stream) {
+    if (runId !== rewriteRunId) break;
+    ui.output.value += chunk.text();
+  }
+  if (runId !== rewriteRunId) throw new Error("Rewrite superseded by a retry.");
+  return await result.response;
+}
+
 async function rewritePrompt() {
   if (ui.rewrite.disabled) return;
   const original = ui.prompt.value.trim();
@@ -231,35 +310,57 @@ async function rewritePrompt() {
   updateControls();
   setMessage("Preparing the rewrite…");
 
-  let cloudOnly = false;
+  const instruction = "Rewrite the following prompt to be shorter and clearer while keeping every essential instruction, fact, and constraint. Remove repetition, filler, and vague phrasing. Return only the rewritten prompt with no explanation or quotes.";
+  let fellBackToCloud = false;
   try {
+    // Prepare the on-device model, but fall back promptly when Nano is absent.
+    let deviceReady = false;
     try {
-      await models.rewrite.initializeDeviceModel(showDownloadProgress);
+      await initializeDeviceModelWithTimeout(showDownloadProgress);
+      deviceReady = true;
     } catch {
       // Avoid another download attempt inside the SDK after Chrome fails to prepare Nano.
-      cloudOnly = true;
+      deviceReady = false;
     }
 
     void refreshNanoAvailability();
     ui.progress.hidden = true;
-    setMessage(cloudOnly ? "Rewriting in the cloud…" : "Rewriting…");
-    const model = cloudOnly ? models.cloudRewrite : models.rewrite;
-    const instruction = "Rewrite the following prompt to be shorter and clearer while keeping every essential instruction, fact, and constraint. Remove repetition, filler, and vague phrasing. Return only the rewritten prompt with no explanation or quotes.";
-    const result = await model.generateContentStream(`${instruction}\n\n---\n\n${original}`);
-    // The final response promise can reject independently while the stream is being consumed.
-    result.response.catch(() => {});
-    for await (const chunk of result.stream) {
-      ui.output.value += chunk.text();
+
+    if (deviceReady) {
+      setMessage("Rewriting…");
+      const runId = ++rewriteRunId;
+      try {
+        const response = await withTimeout(
+          generateRewrite(models.rewrite, original, instruction, runId),
+          HYBRID_GENERATION_TIMEOUT_MS,
+          "The on-device rewrite stalled."
+        );
+        rewrittenPrompt = response.text().trim();
+        if (!rewrittenPrompt) throw new Error("Gemini returned an empty rewrite.");
+        showRewrite(original, response);
+        setMessage("Rewrite ready.");
+        return;
+      } catch {
+        // The hybrid path stalled — retry once with the cloud-only model
+        // instead of failing after the SDK's ~3 min timeout.
+        fellBackToCloud = true;
+        clearRewrite();
+        setMessage("On-device rewrite stalled. Retrying in the cloud…");
+      }
+    } else {
+      fellBackToCloud = true;
     }
 
-    const response = await result.response;
+    setMessage("Rewriting in the cloud…");
+    const runId = ++rewriteRunId;
+    const response = await generateRewrite(models.cloudRewrite, original, instruction, runId);
     rewrittenPrompt = response.text().trim();
     if (!rewrittenPrompt) throw new Error("Gemini returned an empty rewrite.");
     showRewrite(original, response);
     setMessage("Rewrite ready.");
   } catch (error) {
     clearRewrite();
-    const prefix = cloudOnly
+    const prefix = fellBackToCloud
       ? "Nano is unavailable and the cloud fallback could not finish."
       : "The rewrite could not finish.";
     setMessage(`${prefix} ${errorReason(error)}`, true);
